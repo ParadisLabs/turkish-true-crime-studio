@@ -58,36 +58,54 @@ def build_llm(env: Dict[str, str], mode: str, topic: str) -> Any:
     return ProviderChain(providers)
 
 
-def record_case_memory(summary: Dict[str, Any]) -> None:
-    """Append a produced case to the persistent true-crime series memory.
-
-    A blocked or failed run records nothing. A memory failure never fails the
-    production itself.
-    """
-    try:
-        import series_memory
-
-        job = (summary.get("jobs") or [{}])[0]
-        if job.get("status") != "complete":
-            print("[memory] run did not complete; series memory unchanged")
-            return
-        result = job.get("result") if isinstance(job.get("result"), dict) else {}
-        dossier = result.get("case_dossier") or {}
-        title = str(dossier.get("case_title") or "").strip()
-        if not title:
-            print("[memory] no case dossier in the result; series memory unchanged")
-            return
-        memory_dir = os.path.join(HERE, "memory")
-        state = series_memory.load_case_series(memory_dir)
-        series_memory.record_case(
-            memory_dir, case_title=title,
-            episode_number=len(state.get("cases") or []) + 1,
-            legal_status=str(dossier.get("case_status") or "unknown"),
-            source_ids=[str(s.get("id")) for s in (dossier.get("sources") or [])],
-        )
-        print(f"[memory] recorded case '{title}' in {state.get('series_title') or 'the case series'}")
-    except Exception as exc:  # noqa: BLE001 - memory must never fail a render
-        print(f"[memory] not recorded: {exc}")
+def write_package_manifest(outdir: str, summary: Dict[str, Any], topic: str, studio: str,
+                           research_dossier: Dict[str, Any] | None) -> str:
+    """Write the downloadable package summary: files plus title/description/tags."""
+    jobs = summary.get("jobs") or []
+    job = jobs[0] if jobs else {}
+    result = job.get("result") if isinstance(job.get("result"), dict) else {}
+    files: Dict[str, Any] = {}
+    for item in result.get("artifacts") or []:
+        if isinstance(item, dict) and item.get("type") == "video":
+            files = {
+                "video": item.get("path"),
+                "subtitles": item.get("subtitles"),
+                "thumbnail": item.get("thumbnail"),
+                "duration": item.get("duration"),
+                "width": item.get("width"),
+                "height": item.get("height"),
+            }
+            break
+    dossier = research_dossier or {}
+    title = topic or str(dossier.get("topic") or dossier.get("case_title") or "Untitled production")
+    description = str(dossier.get("editorial_angle") or dossier.get("summary") or "").strip()
+    if not description:
+        description = f"{studio} production: {title}"
+    stop = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "with", "as", "at", "by", "from", "that", "this", "its", "adds", "into"}
+    tags = []
+    for word in title.replace("-", " ").split():
+        cleaned = word.strip(".,:;!?\"'()").lower()
+        if len(cleaned) > 2 and cleaned not in stop and cleaned not in tags:
+            tags.append(cleaned)
+    tags = tags[:8]
+    package = {
+        "schema_version": "1.0",
+        "studio": studio,
+        "job_id": job.get("job_id") or "",
+        "status": job.get("status") or "",
+        "verdict": result.get("verdict") or job.get("verdict") or "",
+        "synthetic": bool(result.get("synthetic", False)),
+        "publishing_enabled": False,
+        "title": title,
+        "description": description,
+        "tags": tags,
+        "hashtags": ["#" + "".join(part.capitalize() for part in tag.split()) for tag in tags],
+        "files": files,
+    }
+    path = os.path.join(outdir, "package.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(package, handle, indent=2)
+    return path
 
 
 def main(argv: List[str]) -> int:
@@ -180,8 +198,7 @@ def main(argv: List[str]) -> int:
 
     summary = runner.run_all(ctx, topic=topic, studios_to_run=[studio], dedupe=True,
                               job_id=os.environ.get("OPSHUB_JOB_ID") or None)
-    if studio == "true-crime" and args.mode != "synthetic":
-        record_case_memory(summary)
+    write_package_manifest(outdir, summary, topic, studio, research_dossier)
     print(json.dumps(summary, indent=1, default=str) if args.json
           else f"{studio}: {summary['statuses']}")
     return 1 if summary["failed_or_cancelled"] else 0
