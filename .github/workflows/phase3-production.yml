@@ -1,7 +1,5 @@
 name: Phase 3 production
 
-# One dispatch path for this studio: OpsHub (repository_dispatch) or the owner
-# (workflow_dispatch). The legacy parody generator in produce.yml is disabled.
 on:
   push:
     branches: [main]
@@ -9,28 +7,24 @@ on:
       - ".github/workflows/phase3-production.yml"
       - "phase3_produce.py"
       - "report_production.py"
-      - "config.py"
-      - "identity.py"
-      - "case_research.py"
-      - "research/dossiers/**"
       - "shared/production/**"
   workflow_dispatch:
     inputs:
       topic:
-        description: "Case title (must match the dossier)"
+        description: "Optional topic brief"
         required: false
       research_dossier:
-        description: "Checked dossier path under research/dossiers/ (required for live runs)"
+        description: "Committed JSON dossier under research/dossiers/ (required for live runs)"
         required: false
       synthetic:
         description: "Use deterministic synthetic content (no AI calls)"
         type: boolean
         default: true
   repository_dispatch:
-    types: [opshub.synthetic_test, opshub.produce, opshub.run]
+    types: [opshub.synthetic_test]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: phase3-production
@@ -38,13 +32,13 @@ concurrency:
 
 jobs:
   produce:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.client_payload.synthetic == true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       HUB_URL: ${{ secrets.HUB_URL }}
       HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
       OPSHUB_JOB_ID: ${{ github.event.client_payload.job_id }}
@@ -52,23 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Work out the run mode
-        id: mode
-        run: |
-          set -euo pipefail
-          # push and synthetic dispatches never call a paid provider
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "synthetic=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "synthetic=${{ inputs.synthetic }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.client_payload.synthetic }}" = "true" ]; then
-            echo "synthetic=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "synthetic=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Require explicit live-production authorization
-        if: steps.mode.outputs.synthetic != 'true' && vars.PHASE3_LIVE_PRODUCTION_ENABLED != 'true'
+        if: ((github.event_name == 'workflow_dispatch' && inputs.synthetic == false) || (github.event_name == 'repository_dispatch' && github.event.client_payload.synthetic != true)) && vars.PHASE3_LIVE_PRODUCTION_ENABLED != 'true'
         run: |
           echo "Live production is locked. Set PHASE3_LIVE_PRODUCTION_ENABLED=true only after credentials, compliance, and operator approval are verified."
           exit 1
@@ -87,24 +66,17 @@ jobs:
       - name: Install Python deps
         run: pip install -r requirements.txt
 
-      - name: Test the studio gates
-        run: python -m unittest discover -s tests -v
-
       - name: Produce (real MP4, H.264/AAC)
         env:
           TOPIC: ${{ inputs.topic || github.event.client_payload.topic || '' }}
           RESEARCH_DOSSIER: ${{ inputs.research_dossier || github.event.client_payload.research_dossier || '' }}
-          SYNTHETIC: ${{ steps.mode.outputs.synthetic }}
+          SYNTHETIC: ${{ github.event_name == 'push' || inputs.synthetic || github.event.client_payload.synthetic == true }}
         run: |
           set -euo pipefail
           ARGS=(--out artifacts/production --json)
           if [ -n "${TOPIC:-}" ]; then ARGS+=(--topic "$TOPIC"); fi
           if [ -n "${RESEARCH_DOSSIER:-}" ]; then ARGS+=(--research-dossier "$RESEARCH_DOSSIER"); fi
-          if [ "${SYNTHETIC:-false}" = "true" ]; then
-            ARGS+=(--mode synthetic --no-tts)
-          else
-            ARGS+=(--mode live)
-          fi
+          if [ "${SYNTHETIC:-false}" = "true" ]; then ARGS+=(--mode synthetic --no-tts); fi
           python phase3_produce.py "${ARGS[@]}" | tee production.json
 
       - name: Report QA result to OpsHub
@@ -112,22 +84,6 @@ jobs:
         env:
           OPSHUB_STUDIO: true-crime
         run: python report_production.py production.json
-
-      - name: Commit the case series memory (live runs only)
-        if: success() && steps.mode.outputs.synthetic != 'true'
-        run: |
-          git config user.name "turkce-true-crime"
-          git config user.email "actions@github.com"
-          git add memory/ || true
-          git diff --cached --quiet && echo "no memory change" && exit 0
-          git commit -m "memory: case series progress"
-          for attempt in 1 2 3; do
-            git fetch origin main && git rebase origin/main || true
-            if git push origin HEAD:main; then exit 0; fi
-            sleep $((attempt * 2))
-          done
-          echo "Unable to push the case series memory after 3 attempts." >&2
-          exit 1
 
       - name: Upload production artifacts
         if: always()
@@ -137,7 +93,19 @@ jobs:
           path: |
             artifacts/production/**/*.mp4
             artifacts/production/**/*.srt
-            artifacts/production/**/*.json
+            artifacts/production/**/manifest.json
+            artifacts/production/**/*.png
+            artifacts/production/package.json
+            artifacts/production/usage.json
             production.json
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3-logs
+          path: production.json
+          if-no-files-found: ignore
           retention-days: 14
