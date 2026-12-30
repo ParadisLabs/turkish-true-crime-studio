@@ -37,8 +37,10 @@ jobs:
     timeout-minutes: 30
     env:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_API_KEY_BACKUP: ${{ secrets.GROQ_API_KEY_BACKUP }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API || secrets.PIXABAY_API_KEY }}
       HUB_URL: ${{ secrets.HUB_URL }}
       HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
       OPSHUB_JOB_ID: ${{ github.event.client_payload.job_id }}
@@ -94,8 +96,6 @@ jobs:
             artifacts/production/**/*.mp4
             artifacts/production/**/*.srt
             artifacts/production/**/manifest.json
-            artifacts/production/**/*.png
-            artifacts/production/package.json
             artifacts/production/usage.json
             production.json
           if-no-files-found: warn

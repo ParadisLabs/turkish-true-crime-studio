@@ -48,24 +48,55 @@ class GroqProvider(_HttpProvider):
     required_env = ("GROQ_API_KEY",)
     verify_url = "https://api.groq.com/openai/v1/models"
 
+    def keys(self) -> List[str]:
+        out: List[str] = []
+        for name in ("GROQ_API_KEY", "GROQ_API_KEY_BACKUP", "GROQ_API_KEY_2"):
+            value = str(self.env.get(name, "") or "").strip()
+            if value and value not in out:
+                out.append(value)
+        return out
+
+    def configured(self) -> bool:
+        return bool(self.keys())
+
     def _headers(self):
-        return {"Authorization": f"Bearer {self.env.get('GROQ_API_KEY', '')}"}
+        return {"Authorization": f"Bearer {self.keys()[0] if self.keys() else ''}"}
+
+    def verify(self) -> bool:
+        for key in self.keys():
+            try:
+                retry_call(lambda: _http_json(self.verify_url, {"Authorization": f"Bearer {key}"}),
+                           attempts=2, provider=self.name)
+                return True
+            except ProviderError:
+                continue
+        return False
 
 
 class GeminiProvider(_HttpProvider):
     name = "gemini"
     required_env = ("GEMINI_API_KEY",)
 
+    def keys(self) -> List[str]:
+        out: List[str] = []
+        for name in ("GEMINI_API_KEY", "GEMINI_API_KEY_BACKUP", "GEMINI_API_KEY_2"):
+            value = str(self.env.get(name, "") or "").strip()
+            if value and value not in out:
+                out.append(value)
+        return out
+
+    def configured(self) -> bool:
+        return bool(self.keys())
+
     def verify(self) -> bool:
-        if not self.configured():
-            return False
-        url = ("https://generativelanguage.googleapis.com/v1beta/models?key="
-               + self.env.get("GEMINI_API_KEY", ""))
-        try:
-            retry_call(lambda: _http_json(url), attempts=2, provider=self.name)
-            return True
-        except ProviderError:
-            return False
+        for key in self.keys():
+            url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + key
+            try:
+                retry_call(lambda: _http_json(url), attempts=2, provider=self.name)
+                return True
+            except ProviderError:
+                continue
+        return False
 
 
 class CloudflareAIProvider(_HttpProvider):

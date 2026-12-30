@@ -60,7 +60,7 @@ class GroqProvider(Provider):
     # ---- credentials ---------------------------------------------------
     def keys(self) -> List[str]:
         out = []
-        for name in ("GROQ_API_KEY", "GROQ_API_KEY_2"):
+        for name in ("GROQ_API_KEY", "GROQ_API_KEY_BACKUP", "GROQ_API_KEY_2"):
             value = str(self.env.get(name, "") or "").strip()
             if value and value not in out:
                 out.append(value)

@@ -4,8 +4,10 @@ Design rules:
   * model names are discovered, never hardcoded to one obsolete release
   * JSON responses are parsed and validated before the next stage sees them
   * 429/5xx retry with exponential backoff; 401/403 fail immediately
+  * GEMINI_API_KEY is primary; GEMINI_API_KEY_BACKUP (or _2) is the backup key
+  * the backup key is tried when the primary fails or is rate limited
   * every call is budgeted and recorded in the usage ledger
-  * the API key never appears in an error, log or return value
+  * API keys never appear in an error, log or return value
 """
 from __future__ import annotations
 
@@ -101,8 +103,20 @@ class GeminiProvider(Provider):
     def key(self) -> str:
         return str(self.env.get("GEMINI_API_KEY", "") or "").strip()
 
+    def keys(self) -> List[str]:
+        """Primary key first, then optional backup keys, without duplicates."""
+        out: List[str] = []
+        for name in ("GEMINI_API_KEY", "GEMINI_API_KEY_BACKUP", "GEMINI_API_KEY_2"):
+            value = str(self.env.get(name, "") or "").strip()
+            if value and value not in out:
+                out.append(value)
+        return out
+
+    def configured(self) -> bool:
+        return bool(self.keys())
+
     def _secrets(self) -> List[str]:
-        return [self.key]
+        return self.keys()
 
     def _url(self, path: str) -> str:
         return f"{BASE}/{path}?key={urllib.parse.quote(self.key)}"
@@ -117,16 +131,23 @@ class GeminiProvider(Provider):
     def models(self, *, refresh: bool = False) -> List[str]:
         if self._models is not None and not refresh:
             return list(self._models)
-        if not self.configured():
+        keys = self.keys()
+        if not keys:
             return []
-        status, text = self.transport("GET", f"{BASE}/models?pageSize=100&key={urllib.parse.quote(self.key)}",
-                                      {"User-Agent": "opshub-phase3/1.0"}, None, self.timeout)
-        if status != 200:
-            raise self._error(status, text)
-        try:
-            data = json.loads(text)
-        except ValueError:
-            raise ProviderError("models response was not JSON", provider=self.name) from None
+        data = None
+        last: Optional[ProviderError] = None
+        for key in keys:
+            status, text = self.transport("GET", f"{BASE}/models?pageSize=100&key={urllib.parse.quote(key)}",
+                                          {"User-Agent": "opshub-phase3/1.0"}, None, self.timeout)
+            if status == 200:
+                try:
+                    data = json.loads(text)
+                    break
+                except ValueError:
+                    raise ProviderError("models response was not JSON", provider=self.name) from None
+            last = self._error(status, text)
+        if data is None:
+            raise last or ProviderError("model discovery failed on every key", provider=self.name)
         usable = []
         for model in data.get("models", []):
             name = str(model.get("name", "")).split("/")[-1]
@@ -166,7 +187,8 @@ class GeminiProvider(Provider):
                       job_id: str = "unassigned", model: Optional[str] = None,
                       temperature: float = 0.4, max_output_tokens: int = 4096,
                       max_attempts: Optional[int] = None) -> Dict[str, Any]:
-        if not self.configured():
+        keys = self.keys()
+        if not keys:
             raise ProviderError("missing GEMINI_API_KEY", provider=self.name)
         chosen = model or self.choose_model()
         attempts = self.attempts if max_attempts is None else max(1, int(max_attempts))
@@ -182,48 +204,54 @@ class GeminiProvider(Provider):
                 "maxOutputTokens": int(max_output_tokens),
             },
         }).encode()
-        url = f"{BASE}/models/{urllib.parse.quote(chosen)}:generateContent?key={urllib.parse.quote(self.key)}"
         headers = {"Content-Type": "application/json", "User-Agent": "opshub-phase3/1.0"}
 
         last: Optional[ProviderError] = None
         started = time.time()
-        for attempt in range(1, attempts + 1):
-            try:
-                status, text = self.transport("POST", url, headers, body, self.timeout)
-            except ProviderError as exc:
-                last = exc
-            else:
-                if status == 200:
-                    payload = self._parse(text)
-                    self.last_usage = dict(payload.get("_usage") or {})
-                    errors = validate_schema(payload.get("data"), schema)
-                    if errors:
-                        raise ProviderError("schema validation failed: " + "; ".join(errors[:5]),
-                                            provider=self.name, retryable=False)
-                    if self.ledger:
-                        self.ledger.record(
-                            job_id, self.name, chosen,
-                            prompt_tokens=self.last_usage.get("prompt_tokens", 0),
-                            completion_tokens=self.last_usage.get("completion_tokens", 0),
-                            latency_ms=int((time.time() - started) * 1000),
-                            attempts=attempt, ok=True)
-                    return {
-                        "data": payload.get("data"),
-                        "provider": self.name,
-                        "model": chosen,
-                        "usage": self.last_usage,
-                        "attempts": attempt,
-                        "latency_ms": int((time.time() - started) * 1000),
-                    }
-                last = self._error(status, text)
-                if not last.retryable:
-                    break
-            if attempt < attempts:
-                self.sleeper(min(8.0, 0.6 * (2 ** (attempt - 1))))
+        used_attempts = 0
+        for key_index, key in enumerate(keys):
+            url = f"{BASE}/models/{urllib.parse.quote(chosen)}:generateContent?key={urllib.parse.quote(key)}"
+            for attempt in range(1, attempts + 1):
+                used_attempts += 1
+                try:
+                    status, text = self.transport("POST", url, headers, body, self.timeout)
+                except ProviderError as exc:
+                    last = exc
+                else:
+                    if status == 200:
+                        payload = self._parse(text)
+                        self.last_usage = dict(payload.get("_usage") or {})
+                        errors = validate_schema(payload.get("data"), schema)
+                        if errors:
+                            raise ProviderError("schema validation failed: " + "; ".join(errors[:5]),
+                                                provider=self.name, retryable=False)
+                        if self.ledger:
+                            self.ledger.record(
+                                job_id, self.name, chosen,
+                                prompt_tokens=self.last_usage.get("prompt_tokens", 0),
+                                completion_tokens=self.last_usage.get("completion_tokens", 0),
+                                latency_ms=int((time.time() - started) * 1000),
+                                attempts=used_attempts, ok=True)
+                        return {
+                            "data": payload.get("data"),
+                            "provider": self.name,
+                            "model": chosen,
+                            "key_index": key_index,
+                            "backup_used": key_index > 0,
+                            "usage": self.last_usage,
+                            "attempts": used_attempts,
+                            "latency_ms": int((time.time() - started) * 1000),
+                        }
+                    last = self._error(status, text)
+                    if not last.retryable:
+                        break  # invalid credential or bad request: move to the backup key
+                if attempt < attempts:
+                    self.sleeper(min(8.0, 0.6 * (2 ** (attempt - 1))))
+            # primary key exhausted: try the next key before giving up
 
         if self.ledger:
             self.ledger.record(job_id, self.name, chosen, latency_ms=int((time.time() - started) * 1000),
-                               attempts=attempts, ok=False)
+                               attempts=used_attempts, ok=False)
         raise last or ProviderError("generation failed", provider=self.name)
 
     def _parse(self, text: str) -> Dict[str, Any]:
