@@ -33,7 +33,7 @@ this studio and it no longer runs by default.
 
 ## What changed vs. v7
 
-| | faceless-studio v7 | faceless-turkce-studio v8 |
+| | trendscope-studio v7 | turkish-true-crime-studio v8 |
 |---|---|---|
 | Language | English | **Turkish** (script, narration, title, description, hashtags) |
 | Voice | `en-US-ChristopherNeural` | **`tr-TR-AhmetNeural`** (override with the `VOICE` env var) |
