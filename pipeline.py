@@ -30,7 +30,7 @@ EPS = ROOT / "episodes"
 VOICE = os.environ.get("VOICE", "tr-TR-AhmetNeural")   # tr-TR-EmelNeural = female
 FPS = 30
 GROQ = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_UA = "faceless-turkce-studio/1.0"
+GROQ_UA = "turkish-true-crime-studio/1.0"
 GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 MAX_EPISODES = 8          # sync-state.yml reads this line with a regex — keep the shape
 LEVEL_COUNT = 7
@@ -375,7 +375,7 @@ def gen_image(prompt, out):
         for attempt in range(1, 4):
             try:
                 print(f"[img] {name} attempt {attempt}/3")
-                if not reserve_image("faceless-turkce-studio", f"{out}:{name}:{attempt}"):
+                if not reserve_image("turkish-true-crime-studio", f"{out}:{name}:{attempt}"):
                     if _pollinations_image(prompt, out):
                         return
                     raise DailyLimitError("quota reservation denied and fallback failed")
