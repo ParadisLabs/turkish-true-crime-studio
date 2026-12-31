@@ -43,6 +43,8 @@ jobs:
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API || secrets.PIXABAY_API_KEY }}
       HUB_URL: ${{ secrets.HUB_URL }}
       HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+      # Prefer canonical CONVEX_SITE_URL; fall back to the rotated _1 secret during migration.
+      CONVEX_SITE_URL: ${{ secrets.CONVEX_SITE_URL || secrets.CONVEX_SITE_URL_1 }}
       OPSHUB_JOB_ID: ${{ github.event.client_payload.job_id }}
       OPSHUB_STUDIO: true-crime
     steps:
