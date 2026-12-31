@@ -50,6 +50,8 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       HUB_URL: ${{ secrets.HUB_URL }}
       HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+      # Prefer canonical CONVEX_SITE_URL; fall back to the rotated _1 secret during migration.
+      CONVEX_SITE_URL: ${{ secrets.CONVEX_SITE_URL || secrets.CONVEX_SITE_URL_1 }}
       # repository_dispatch payload -> pipeline.py (see hub.py)
       HUB_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
       OPSHUB_JOB_ID: ${{ github.event.client_payload.job_id }}

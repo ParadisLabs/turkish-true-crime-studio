@@ -44,6 +44,12 @@ class QuotaReservationTests(unittest.TestCase):
             self.assertTrue(quota.reserve_image("turkish-true-crime-studio", "asset-a"))
         self.assertEqual([item["studio"] for item in seen], ["turkish-true-crime-studio", "faceless-turkce-studio"])
 
+    def test_convex_site_url_preferred_over_hub_url(self):
+        env = {"CONVEX_SITE_URL": "https://convex.example", "HUB_URL": "https://worker.example", "HUB_WEBHOOK_SECRET": "test-secret"}
+        with patch.dict(os.environ, env, clear=True), patch("quota.urllib.request.urlopen", return_value=FakeResponse({"allowed": True, "calls": 1, "studioCalls": 1})) as request:
+            self.assertTrue(quota.reserve_image("turkish-true-crime-studio", "asset-a"))
+            self.assertEqual(request.call_args.args[0].full_url, "https://convex.example/ai-usage/reserve")
+
     def test_missing_configuration_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True), patch("quota.urllib.request.urlopen") as request:
             self.assertFalse(quota.reserve_image("turkish-true-crime-studio", "asset-a"))

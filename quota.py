@@ -43,7 +43,12 @@ def reserve_image(studio, asset_key):
     The ledger counts requests, not neuron usage. It is a conservative shared
     pacing guard and cannot account for Cloudflare calls outside these studios.
     """
-    hub_url = os.environ.get("HUB_URL", "").strip().rstrip("/")
+    # Prefer the Convex HTTP Actions origin. HUB_URL points at the Worker,
+    # which has no /ai-usage/reserve route; keep it only as a legacy fallback.
+    hub_url = (
+        os.environ.get("CONVEX_SITE_URL", "").strip()
+        or os.environ.get("HUB_URL", "").strip()
+    ).rstrip("/")
     secret = os.environ.get("HUB_WEBHOOK_SECRET", "").strip()
     if not hub_url or not secret:
         print("[quota] shared ledger unavailable; skipping Cloudflare")
