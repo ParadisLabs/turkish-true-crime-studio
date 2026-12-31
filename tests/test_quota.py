@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 import quota
@@ -30,6 +31,18 @@ class QuotaReservationTests(unittest.TestCase):
         env = {"HUB_URL": "https://example.convex.site", "HUB_WEBHOOK_SECRET": "test-secret", "GITHUB_RUN_ID": "123"}
         with patch.dict(os.environ, env, clear=True), patch("quota.urllib.request.urlopen", return_value=FakeResponse({"allowed": False, "reason": "global_daily_call_cap"})):
             self.assertFalse(quota.reserve_image("turkish-true-crime-studio", "asset-a"))
+
+    def test_old_hub_retries_with_legacy_studio_id(self):
+        env = {"HUB_URL": "https://example.convex.site", "HUB_WEBHOOK_SECRET": "test-secret", "GITHUB_RUN_ID": "123"}
+        seen = []
+        def fake_urlopen(req, timeout=15):
+            seen.append(json.loads(req.data))
+            if len(seen) == 1:
+                raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
+            return FakeResponse({"allowed": True, "calls": 1, "studioCalls": 1})
+        with patch.dict(os.environ, env, clear=True), patch("quota.urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertTrue(quota.reserve_image("turkish-true-crime-studio", "asset-a"))
+        self.assertEqual([item["studio"] for item in seen], ["turkish-true-crime-studio", "faceless-turkce-studio"])
 
     def test_missing_configuration_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True), patch("quota.urllib.request.urlopen") as request:
